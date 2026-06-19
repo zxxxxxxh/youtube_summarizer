@@ -1,0 +1,14 @@
+[project]
+name = "youtube-summarizer"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "googletrans==4.0.0rc1",
+    "openai>=0.28.1,<2",
+    "pyinstaller>=6.16.0",
+    "python-dotenv>=1.1.1",
+    "tqdm>=4.67.1",
+    "youtube-transcript-api>=1.2.2",
+]
