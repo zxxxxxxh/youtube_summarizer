@@ -117,19 +117,19 @@ class ErrorHandler:
         from dotenv import load_dotenv
 
         load_dotenv()
-        api_key = os.getenv('OPENAI_API_KEY')
-        base_url = os.getenv('OPENAI_BASE_URL', 'https://api.openai.com/v1')
+        api_key = os.getenv('OPENAI_API_KEY') or os.getenv('LLM_API_KEY') or 'lm-studio'
+        base_url = os.getenv('OPENAI_BASE_URL') or os.getenv('LLM_BASE_URL', 'http://localhost:1234/v1')
 
-        # 验证API密钥格式
+        # LM Studio的OpenAI兼容服务不校验真实密钥，但SDK仍需要非空值。
         is_valid_key = bool(api_key and api_key.strip())
         # 验证基础URL
         parsed = urlparse(base_url)
         is_valid_url = parsed.scheme in ('http', 'https') and bool(parsed.netloc)
 
         if not is_valid_key:
-            print("API密钥为空，请检查.env文件中的OPENAI_API_KEY")
+            print("大模型API密钥为空；LM Studio可设置为任意非空值，例如 lm-studio")
         if not is_valid_url:
-            print("基础URL无效，请检查.env文件中的OPENAI_BASE_URL")
+            print("基础URL无效，请检查.env文件中的OPENAI_BASE_URL或LLM_BASE_URL")
 
         return is_valid_key and is_valid_url
 

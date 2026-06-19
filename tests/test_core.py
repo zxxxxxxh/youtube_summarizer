@@ -5,6 +5,7 @@ from src.analyzers.openai_analyzer import OpenAIAnalyzer
 from src.extractors.youtube_extractor import YouTubeSubtitleExtractorAlt
 from src.utils.file_manager import FileManager
 from src.utils.error_handler import ErrorHandler
+from main import YouTubeSummarizer
 
 
 class YouTubeExtractorTests(unittest.TestCase):
@@ -80,6 +81,35 @@ class OpenAIAnalyzerHelpersTests(unittest.TestCase):
         chunks = self.analyzer._split_text(text, 100)
         self.assertGreater(len(chunks), 1)
         self.assertEqual("".join(chunks), text)
+
+    def test_translate_content_splits_and_combines_chunks(self):
+        calls = []
+        analyzer = OpenAIAnalyzer.__new__(OpenAIAnalyzer)
+        analyzer.translation_chunk_chars = 10
+        analyzer.max_tokens = 4000
+        analyzer.last_error = None
+        analyzer._looks_like_html = lambda text: False
+
+        def fake_chat(messages, temperature, max_tokens):
+            calls.append(messages[-1]["content"])
+            return f"译文{len(calls)}"
+
+        analyzer._chat = fake_chat
+
+        result = analyzer.translate_content_to_chinese("abcdefg. hijklm.")
+
+        self.assertEqual(result, "译文1\n\n译文2")
+        self.assertEqual(len(calls), 2)
+
+
+class YouTubeSummarizerTests(unittest.TestCase):
+    def test_is_chinese_language(self):
+        summarizer = YouTubeSummarizer.__new__(YouTubeSummarizer)
+
+        self.assertTrue(summarizer._is_chinese_language("zh-CN"))
+        self.assertTrue(summarizer._is_chinese_language("zh-Hant"))
+        self.assertFalse(summarizer._is_chinese_language("en"))
+        self.assertFalse(summarizer._is_chinese_language("ja"))
 
 
 class FileManagerCacheTests(unittest.TestCase):

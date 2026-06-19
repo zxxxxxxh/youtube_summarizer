@@ -5,8 +5,8 @@
 ## 功能特性
 
 - 🎬 自动提取YouTube视频字幕
-- 🌍 优先获取中文，英文自动翻译
-- 📊 使用OpenAI GPT进行内容分析
+- 🌍 优先获取中文，非中文字幕自动使用本地模型翻译
+- 📊 默认使用LM Studio本地OpenAI兼容服务进行内容分析
 - 📝 生成结构化的Markdown分析报告
 - 🗂️ 自动保存字幕文件和分析报告
 - ⚠️ 完善的错误处理和用户友好提示
@@ -15,7 +15,7 @@
 
 ### 1. 环境要求
 - Python 3.11+
-- OpenAI API密钥
+- LM Studio本地推理服务，或其他OpenAI兼容API服务
 
 ### 2. 安装依赖
 ```bash
@@ -27,15 +27,22 @@ uv sync
 pip install -r requirements.txt
 ```
 
-### 3. 配置API密钥
+### 3. 配置本地模型
+
+先在 LM Studio 中启动 OpenAI 兼容服务，并加载模型：
+
+- 模型：`qwen3.5-0.8b`
+- 服务地址：`http://localhost:1234/v1`
+
 编辑 `.env` 文件：
 ```
-OPENAI_API_KEY=your_openai_api_key_here
-OPENAI_MODEL=gpt-3.5-turbo
-OPENAI_BASE_URL=https://api.openai.com/v1
+OPENAI_API_KEY=lm-studio
+OPENAI_MODEL=qwen3.5-0.8b
+OPENAI_BASE_URL=http://localhost:1234/v1
 MAX_TOKENS=4000
 TEMPERATURE=0.7
 CHUNK_CHARS=6000
+TRANSLATION_CHUNK_CHARS=1200
 YOUTUBE_MAX_RETRIES=3
 YOUTUBE_RETRY_BASE_DELAY=1.5
 # 可选：YouTube字幕请求代理
@@ -43,7 +50,9 @@ YOUTUBE_RETRY_BASE_DELAY=1.5
 # YOUTUBE_HTTPS_PROXY=http://127.0.0.1:7890
 ```
 
-**注意**：如果你使用OpenAI镜像网站，请将 `OPENAI_BASE_URL` 修改为你的镜像网站地址，例如：
+`OPENAI_API_KEY` 对 LM Studio 可以是任意非空值，OpenAI SDK 只要求该字段存在。
+
+如果你使用远程 OpenAI 兼容服务，请将 `OPENAI_BASE_URL` 和 `OPENAI_API_KEY` 修改为对应服务的配置，例如：
 ```
 OPENAI_BASE_URL=https://your-mirror-site.com/v1
 ```
@@ -54,7 +63,8 @@ python main.py "https://www.youtube.com/watch?v=VIDEO_ID"
 ```
 
 ### 可选参数
-- `--translate, -t`: 将英文字幕翻译为中文
+- `--translate, -t`: 兼容旧参数；非中文字幕默认会自动翻译为中文
+- `--no-translate`: 不自动翻译非中文字幕，直接使用原文分析
 - `--verbose, -v`: 显示详细输出
 - `--version`: 显示版本信息
 
@@ -62,6 +72,7 @@ python main.py "https://www.youtube.com/watch?v=VIDEO_ID"
 
 程序会在 `archive/` 目录下生成：
 - `{video_id}_{language}.txt` - 原始字幕文件
+- `{video_id}_zh-CN.txt` - 模型翻译后的中文字幕文件（原始字幕不是中文时）
 - `{video_id}.md` - Markdown格式的分析报告
 
 再次处理同一个视频时，程序会优先复用 `archive/` 中已保存的字幕，避免重复请求 YouTube。
@@ -109,10 +120,10 @@ youtube_summarizer/
 ## 常见问题
 
 ### 1. 网络连接问题
-确保你的网络可以访问YouTube和OpenAI API。
+确保你的网络可以访问YouTube。使用本地LM Studio时，程序只需要访问 `http://localhost:1234/v1`。
 
-### 2. API密钥错误
-检查 `.env` 文件中的API密钥是否正确。
+### 2. 本地模型连接失败
+确认 LM Studio 已启动本地服务，模型 `qwen/qwen3.5-9b` 已加载，且 `.env` 中的 `OPENAI_BASE_URL` 是 `http://localhost:1234/v1`。
 
 ### 3. 字幕提取失败
 不是所有YouTube视频都有字幕，请确认视频有可用字幕。

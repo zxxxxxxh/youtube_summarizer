@@ -1,5 +1,5 @@
 """
-OpenAI API内容分析模块
+OpenAI兼容大模型内容分析模块
 """
 import os
 import openai
@@ -12,20 +12,21 @@ import re
 logger = logging.getLogger(__name__)
 
 class OpenAIAnalyzer:
-    """OpenAI内容分析器"""
+    """OpenAI兼容内容分析器，默认面向LM Studio本地服务。"""
 
     def __init__(self):
         load_dotenv()
-        self.api_key = os.getenv('OPENAI_API_KEY')
-        self.model = os.getenv('OPENAI_MODEL', 'gpt-3.5-turbo')
-        self.base_url = os.getenv('OPENAI_BASE_URL', 'https://api.openai.com/v1')
+        self.api_key = os.getenv('OPENAI_API_KEY') or os.getenv('LLM_API_KEY') or 'lm-studio'
+        self.model = os.getenv('OPENAI_MODEL') or os.getenv('LLM_MODEL', 'qwen3.5-0.8b')
+        self.base_url = os.getenv('OPENAI_BASE_URL') or os.getenv('LLM_BASE_URL', 'http://localhost:1234/v1')
         self.max_tokens = int(os.getenv('MAX_TOKENS', '4000'))
         self.temperature = float(os.getenv('TEMPERATURE', '0.7'))
         self.chunk_chars = int(os.getenv('CHUNK_CHARS', '6000'))
+        self.translation_chunk_chars = int(os.getenv('TRANSLATION_CHUNK_CHARS', '1200'))
         self.last_error = None
 
         if not self.api_key:
-            raise ValueError("未找到OpenAI API密钥，请在.env文件中设置OPENAI_API_KEY")
+            raise ValueError("未找到大模型API密钥，请在.env文件中设置OPENAI_API_KEY；LM Studio可使用任意非空值")
 
         self.client = None
         if hasattr(openai, 'OpenAI'):
@@ -37,7 +38,7 @@ class OpenAIAnalyzer:
     def analyze_content(self, content: str, video_id: str = None) -> Optional[Dict[str, Any]]:
         """分析字幕内容"""
         try:
-            logger.info("开始使用OpenAI分析内容")
+            logger.info("开始使用OpenAI兼容模型分析内容")
             self.last_error = None
 
             if len(content) > self.chunk_chars:
@@ -75,7 +76,7 @@ class OpenAIAnalyzer:
 
         except self._openai_error_classes() as e:
             self.last_error = self._friendly_api_error(e)
-            logger.error(f"OpenAI API调用失败: {self.last_error}")
+            logger.error(f"大模型API调用失败: {self.last_error}")
             return None
         except Exception as e:
             self.last_error = str(e)
@@ -90,8 +91,8 @@ class OpenAIAnalyzer:
 {content}
 
 请注意：
-1. 原始字幕是英文的，但你的分析报告必须全部用中文撰写
-2. 需要对内容进行翻译、总结和分析
+1. 原始字幕可能是任何语言，但你的分析报告必须全部用中文撰写
+2. 需要对内容进行理解、总结和分析，必要时先在内部完成翻译
 3. 生成结构化的中文报告
 
 请提供以下信息（全部用中文）：
@@ -119,7 +120,7 @@ class OpenAIAnalyzer:
                 max_tokens=max_tokens,
                 temperature=temperature
             )
-            return response.choices[0].message.content.strip()
+            return self._extract_message_content(response)
 
         response = openai.ChatCompletion.create(
             model=self.model,
@@ -127,7 +128,28 @@ class OpenAIAnalyzer:
             max_tokens=max_tokens,
             temperature=temperature
         )
-        return response.choices[0].message.content.strip()
+        return self._extract_message_content(response)
+
+    def _extract_message_content(self, response) -> Optional[str]:
+        """兼容不同OpenAI SDK和LM Studio返回对象的消息内容取值。"""
+        choice = response.choices[0]
+        message = getattr(choice, 'message', None)
+        if message is None and isinstance(choice, dict):
+            message = choice.get('message')
+
+        content = self._get_message_value(message, 'content')
+        if content and content.strip():
+            return content.strip()
+
+        logger.warning("模型返回了空content，可能是推理token过长或LM Studio模型仍在reasoning_content中")
+        return None
+
+    def _get_message_value(self, message, key: str) -> Optional[str]:
+        if message is None:
+            return None
+        if isinstance(message, dict):
+            return message.get(key)
+        return getattr(message, key, None)
 
     def _summarize_long_content(self, content: str) -> Optional[str]:
         chunks = self._split_text(content, self.chunk_chars)
@@ -285,20 +307,45 @@ class OpenAIAnalyzer:
         return result
 
     def translate_to_chinese(self, text: str) -> Optional[str]:
-        """将文本翻译为中文"""
-        try:
-            result = self._chat(
-                messages=[
-                    {"role": "system", "content": "你是一个专业的翻译专家，擅长将英文内容翻译为地道的中文。"},
-                    {"role": "user", "content": f"请将以下英文内容翻译为中文，保持原意的同时使表达更符合中文习惯：\n\n{text}"}
-                ],
-                max_tokens=min(2000, len(text) * 2),
-                temperature=0.3
-            )
+        """将文本翻译为中文。"""
+        return self.translate_content_to_chinese(text)
 
-            return result
+    def translate_content_to_chinese(self, text: str) -> Optional[str]:
+        """用本地/远程OpenAI兼容模型将长文本翻译为中文。"""
+        try:
+            self.last_error = None
+            chunks = self._split_text(text, self.translation_chunk_chars)
+            translated_chunks = []
+
+            for index, chunk in enumerate(chunks, 1):
+                result = self._chat(
+                    messages=[
+                        {
+                            "role": "system",
+                            "content": "你是一个专业字幕翻译助手。只输出中文译文，不要添加解释、标题或总结。保留原文事实、术语、数字和说话顺序。"
+                        },
+                        {
+                            "role": "user",
+                            "content": f"请将以下第 {index}/{len(chunks)} 段字幕翻译为自然、准确的中文：\n\n{chunk}"
+                        }
+                    ],
+                    max_tokens=self.max_tokens,
+                    temperature=0.2
+                )
+                if not result:
+                    self.last_error = f"第 {index} 段字幕翻译失败"
+                    logger.error(self.last_error)
+                    return None
+                if self._looks_like_html(result):
+                    self.last_error = "API返回了HTML页面，可能是镜像网站拦截、鉴权失败或网关错误"
+                    logger.error(self.last_error)
+                    return None
+                translated_chunks.append(result.strip())
+
+            return "\n\n".join(translated_chunks)
 
         except Exception as e:
+            self.last_error = str(e)
             logger.error(f"翻译失败: {e}")
             return None
 
