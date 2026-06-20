@@ -4,14 +4,12 @@ OpenAI兼容大模型内容分析模块
 import gc
 import os
 import re
-from difflib import SequenceMatcher
 import tempfile
 import openai
 import logging
 from typing import Optional, Dict, Any
 from dotenv import load_dotenv
 import json
-import re
 
 from src.prompts import Prompts
 
@@ -153,223 +151,6 @@ class OpenAIAnalyzer:
         if len(text) <= max_chars:
             return text
         return text[:max_chars].rstrip() + "..."
-
-    def _format_video_info_for_translation(self, video_metadata: Optional[Dict[str, Any]]) -> str:
-        """从视频元数据中提取标题和简介，供翻译时参考纠正专有名词。"""
-        if not video_metadata:
-            return ""
-        parts = []
-        title = self._stringify_value(video_metadata.get('original_title'))
-        if title:
-            parts.append(f"标题: {title}")
-        description = self._stringify_value(video_metadata.get('description'))
-        if description:
-            parts.append(f"简介: {self._limit_text(description, 500)}")
-        return "\n".join(parts)
-
-    def _correct_subtitle_chunks(self, text: str, video_info: str) -> Optional[str]:
-        """从视频元数据中提取专有名词，在字幕中模糊匹配并纠正转写错误。
-
-        纯算法实现，不依赖模型推理。一次性收集所有替换位置，避免交叉干扰。
-        """
-        metadata = getattr(self, '_current_video_metadata', None)
-        if not metadata:
-            return text
-        proper_nouns = self._extract_proper_nouns(metadata)
-        if not proper_nouns:
-            return text
-
-        # 一次性扫描，收集所有替换（位置, 原文, 替换词）
-        replacements = []
-        for noun in proper_nouns:
-            replacements.extend(self._find_fuzzy_matches(text, noun))
-
-        # 按位置排序，去除重叠
-        replacements.sort(key=lambda r: r[0])
-        filtered = []
-        last_end = -1
-        for start, end, original, replacement in replacements:
-            if start >= last_end:
-                filtered.append((start, end, original, replacement))
-                last_end = end
-
-        # 从后往前替换，避免位置偏移
-        for start, end, original, replacement in reversed(filtered):
-            logger.info(f"字幕纠错: {original} → {replacement}")
-            text = text[:start] + replacement + text[end:]
-
-        return text
-
-    def _find_fuzzy_matches(self, text: str, correct_noun: str, threshold: float = 0.65) -> list:
-        """查找文本中与 correct_noun 模糊匹配的位置，返回 [(start, end, original, replacement), ...]。"""
-        if len(correct_noun) < 3:
-            return []
-
-        effective_threshold = threshold
-        if len(correct_noun) <= 3:
-            effective_threshold = 0.85
-
-        matches = []
-        noun_words = correct_noun.split()
-
-        # 1. 多词专有名词匹配
-        if len(noun_words) > 1:
-            num_words = len(noun_words)
-            pattern = r'([A-Za-z][A-Za-z0-9\'\-]*)(\s+([A-Za-z][A-Za-z0-9\'\-]*)){%d}' % (num_words - 1)
-            for m in re.finditer(pattern, text):
-                phrase = m.group(0)
-                if phrase == correct_noun:
-                    continue
-                compact = phrase.replace(' ', '')
-                correct_compact = correct_noun.replace(' ', '')
-                if abs(len(compact) - len(correct_compact)) > max(2, len(correct_compact) * 0.4):
-                    continue
-                ratio = SequenceMatcher(None, compact.lower(), correct_compact.lower()).ratio()
-                if ratio >= effective_threshold:
-                    matches.append((m.start(), m.end(), phrase, correct_noun))
-
-        # 2. 单词专有名词匹配
-        min_len = max(2, len(correct_noun) - max(2, int(len(correct_noun) * 0.3)))
-        max_len = len(correct_noun) + max(2, int(len(correct_noun) * 0.3))
-        pattern = r'[A-Za-z][A-Za-z0-9\'\-]{%d,%d}' % (min_len - 1, max_len - 1)
-        for m in re.finditer(pattern, text):
-            word = m.group(0)
-            if word == correct_noun:
-                continue
-            if abs(len(word) - len(correct_noun)) > max(2, len(correct_noun) * 0.4):
-                continue
-            ratio = SequenceMatcher(None, word.lower(), correct_noun.lower()).ratio()
-            if ratio >= effective_threshold:
-                matches.append((m.start(), m.end(), word, correct_noun))
-
-        # 3. 单词专有名词的合并两词匹配（如 ChatGPT 匹配 Chachi PT）
-        if len(noun_words) == 1 and len(correct_noun) >= 5:
-            for m in re.finditer(r'([A-Z][A-Za-z0-9\'\-]*)\s+([A-Z][A-Za-z0-9\'\-]*)', text):
-                phrase = m.group(0)
-                compact = phrase.replace(' ', '')
-                if compact == correct_noun:
-                    continue
-                if abs(len(compact) - len(correct_noun)) > max(2, len(correct_noun) * 0.4):
-                    continue
-                ratio = SequenceMatcher(None, compact.lower(), correct_noun.lower()).ratio()
-                if ratio >= threshold:
-                    matches.append((m.start(), m.end(), phrase, correct_noun))
-
-        return matches
-
-    @staticmethod
-    def _extract_proper_nouns(metadata: Dict[str, Any]) -> list[str]:
-        """从视频元数据中提取可能的专有名词（标题、简介中出现的品牌/产品/人名）。"""
-        candidates = set()
-        for field in ('original_title', 'description'):
-            text = (metadata.get(field) or '').strip()
-            if not text:
-                continue
-            # 提取连续的拉丁字母数字组合（长度≥2），排除纯数字和常见词
-            words = re.findall(r"[A-Za-z][A-Za-z0-9'\-.]+", text)
-            for w in words:
-                if len(w) < 2 or w.lower() in {
-                    'the', 'and', 'for', 'with', 'this', 'that', 'from',
-                    'are', 'was', 'has', 'not', 'but', 'all', 'can', 'will',
-                    'its', 'our', 'how', 'use', 'new', 'way', 'you', 'your',
-                    'about', 'into', 'over', 'also', 'some', 'like', 'just',
-                    'than', 'been', 'they', 'have', 'more', 'most', 'only',
-                    'very', 'much', 'such', 'each', 'what', 'when', 'where',
-                    'who', 'why', 'here', 'there', 'now', 'then', 'them',
-                    'these', 'those', 'being', 'both', 'each', 'every',
-                    'many', 'make', 'made', 'take', 'get', 'got', 'let',
-                    'see', 'say', 'said', 'know', 'think', 'want', 'need',
-                    'come', 'going', 'look', 'good', 'well', 'back',
-                    'still', 'even', 'down', 'own', 'too', 'any',
-                    'after', 'before', 'between', 'through', 'during',
-                    'while', 'since', 'because', 'although', 'unless',
-                    'https', 'http', 'www', 'com', 'org', 'net',
-                }:
-                    continue
-                candidates.add(w)
-
-        # 过滤：只保留可能在字幕中被转写错误的词（包含大写字母的）
-        result = [w for w in candidates if any(c.isupper() for c in w)]
-        result.sort(key=len, reverse=True)  # 长词优先匹配
-        return result
-
-    @staticmethod
-    def _fuzzy_replace(text: str, correct_noun: str, threshold: float = 0.65) -> str:
-        """在文本中查找与 correct_noun 模糊匹配的词并替换为正确拼写。
-
-        支持多词专有名词的匹配（如 ChatGPT 匹配 Chachi PT）。
-        只替换与正确拼写不完全相同的词（即只纠正错误，不替换已经是正确的）。
-        """
-        if len(correct_noun) < 3:
-            return text
-
-        noun_words = correct_noun.split()
-        is_multi_word = len(noun_words) > 1
-
-        # 短词提高阈值避免误匹配
-        effective_threshold = threshold
-        if len(correct_noun) <= 3:
-            effective_threshold = 0.85
-
-        if is_multi_word:
-            # 多词专有名词：匹配字幕中相邻的多词组合
-            num_words = len(noun_words)
-            pattern = r'([A-Za-z][A-Za-z0-9\'\-]*)(\s+([A-Za-z][A-Za-z0-9\'\-]*)){%d}' % (num_words - 1)
-
-            def replace_multi_match(m):
-                phrase = m.group(0)
-                if phrase == correct_noun:
-                    return phrase
-                compact = phrase.replace(' ', '')
-                correct_compact = correct_noun.replace(' ', '')
-                if abs(len(compact) - len(correct_compact)) > max(2, len(correct_compact) * 0.4):
-                    return phrase
-                ratio = SequenceMatcher(None, compact.lower(), correct_compact.lower()).ratio()
-                if ratio >= effective_threshold:
-                    logger.info(f"字幕纠错: {phrase} → {correct_noun} (相似度={ratio:.2f})")
-                    return correct_noun
-                return phrase
-
-            text = re.sub(pattern, replace_multi_match, text)
-
-        # 单词专有名词：直接匹配
-        def replace_single_match(m):
-            word = m.group(0)
-            if word == correct_noun:
-                return word
-            if abs(len(word) - len(correct_noun)) > max(2, len(correct_noun) * 0.4):
-                return word
-            ratio = SequenceMatcher(None, word.lower(), correct_noun.lower()).ratio()
-            if ratio >= effective_threshold:
-                logger.info(f"字幕纠错: {word} → {correct_noun} (相似度={ratio:.2f})")
-                return correct_noun
-            return word
-
-        min_len = max(2, len(correct_noun) - max(2, int(len(correct_noun) * 0.3)))
-        max_len = len(correct_noun) + max(2, int(len(correct_noun) * 0.3))
-        pattern = r'[A-Za-z][A-Za-z0-9\'\-]{%d,%d}' % (min_len - 1, max_len - 1)
-        text = re.sub(pattern, replace_single_match, text)
-
-        # 对于单词专有名词，额外尝试匹配"相邻两词合并"的情况
-        # 例如 ChatGPT 在字幕中被拆成 "Chachi PT"
-        # 约束：两个词都必须首字母大写（排除普通词汇组合如 "is cool"）
-        if not is_multi_word and len(correct_noun) >= 5:
-            def replace_merged_match(m):
-                phrase = m.group(0)
-                compact = phrase.replace(' ', '')
-                if compact == correct_noun:
-                    return phrase
-                if abs(len(compact) - len(correct_noun)) > max(2, len(correct_noun) * 0.4):
-                    return phrase
-                ratio = SequenceMatcher(None, compact.lower(), correct_noun.lower()).ratio()
-                if ratio >= threshold:
-                    logger.info(f"字幕纠错(合并): {phrase} → {correct_noun} (相似度={ratio:.2f})")
-                    return correct_noun
-                return phrase
-
-            text = re.sub(r'([A-Z][A-Za-z0-9\'\-]*)\s+([A-Z][A-Za-z0-9\'\-]*)', replace_merged_match, text)
-
-        return text
 
     def _chat(self, messages, temperature: float, max_tokens: int, response_format: Optional[Dict[str, str]] = None) -> Optional[str]:
         if self.client:
@@ -850,18 +631,9 @@ class OpenAIAnalyzer:
         """
         try:
             self.last_error = None
-            video_info = self._format_video_info_for_translation(video_metadata)
 
-            # 阶段1：基于视频元数据的算法纠错（不依赖模型）
-            self._current_video_metadata = video_metadata
-            corrected_text = self._correct_subtitle_chunks(text, video_info)
-            self._current_video_metadata = None
-            if corrected_text is None:
-                logger.warning("字幕纠错阶段失败，将使用原始字幕直接翻译")
-                corrected_text = text
-
-            # 阶段2：分块翻译
-            chunks = self._split_text(corrected_text, self.translation_chunk_chars)
+            # 分块翻译（算法纠错已由 CorrectorPipeline 在 main.py 中完成）
+            chunks = self._split_text(text, self.translation_chunk_chars)
             original_chunks = self._split_text(original_text, self.translation_chunk_chars) if original_text else []
             tmp = tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', suffix='.txt', delete=False)
             tmp_path = tmp.name
