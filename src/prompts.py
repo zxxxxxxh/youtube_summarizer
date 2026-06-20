@@ -73,3 +73,37 @@ class Prompts:
             f"将以下{label}翻译为简体中文：\n"
             f"<text>{text}</text>"
         )
+
+    # ---- 字幕纠错 ----
+
+    CORRECT_SUBTITLE_SYSTEM = """你是一个专业的字幕纠错助手。你的任务是纠正YouTube自动生成字幕中的转写错误。
+
+规则：
+1) 专有名词（如ChatGPT、Claude、GPT-4o等）必须保持原文写法，不要音译或拆分；
+2) 品牌名、产品名、人名等没有通用中文译名的一律保留原文；
+3) 修正明显的语音识别错误（如同音字、拆分词、混淆词）；
+4) 保持原文语言和格式不变，只纠正错误，不要翻译；
+5) 如果不确定是否为错误，保留原文；
+6) 只输出纠正后的字幕文本，不要添加任何解释或注释。"""
+
+    @staticmethod
+    def correct_subtitle_user(chunk_index: int, total_chunks: int,
+                              subtitle_text: str,
+                              video_metadata=None,
+                              original_lang_subtitles: str = None,
+                              discovered_nouns: list = None) -> str:
+        prompt = f"以下是字幕的第 {chunk_index}/{total_chunks} 段，请纠正转写错误：\n\n<subtitle>\n{subtitle_text}\n</subtitle>"
+
+        if video_metadata:
+            title = video_metadata.get('original_title', '')
+            desc = video_metadata.get('description', '')[:500]
+            prompt += f"\n\n<video_info>\n标题: {title}\n简介: {desc}\n</video_info>"
+
+        if discovered_nouns:
+            nouns_str = '、'.join(discovered_nouns)
+            prompt += f"\n\n<known_nouns>\n已知专有名词: {nouns_str}\n</known_nouns>"
+
+        if original_lang_subtitles:
+            prompt += f"\n\n<original>\n{original_lang_subtitles}\n</original>\n请对照原文纠正转写错误。"
+
+        return prompt
