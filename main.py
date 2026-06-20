@@ -20,6 +20,11 @@ class YouTubeSummarizer:
         self.extractor = YouTubeSubtitleExtractorAlt()
         self.file_manager = FileManager()
         self.analyzer = None
+        self.last_video_id = None
+        self.last_analysis_result = None
+        self.last_markdown_content = None
+        self.last_markdown_file = None
+        self.last_video_metadata = None
 
     def initialize(self) -> bool:
         """初始化组件"""
@@ -47,6 +52,11 @@ class YouTubeSummarizer:
     def process_video(self, url: str, translate_to_chinese: bool = True) -> bool:
         """处理YouTube视频"""
         try:
+            self.last_video_id = None
+            self.last_analysis_result = None
+            self.last_markdown_content = None
+            self.last_markdown_file = None
+            self.last_video_metadata = None
             self.error_handler.handle_info(f"开始处理视频: {url}")
 
             # 验证URL
@@ -64,12 +74,49 @@ class YouTubeSummarizer:
                     YouTubeSummarizerError("无法提取视频ID", ErrorType.VIDEO_ERROR)
                 )
                 return False
+            self.last_video_id = video_id
+
+            video_metadata = self.file_manager.load_video_metadata(video_id)
+            if video_metadata:
+                self.error_handler.handle_info("使用本地缓存视频信息")
+            else:
+                self.error_handler.handle_info("正在获取视频标题和简介...")
+                video_metadata = self.extractor.fetch_video_metadata(url)
+
+            if video_metadata:
+                video_metadata = self.analyzer.translate_video_metadata_to_chinese(video_metadata)
+                metadata_file = self.file_manager.save_video_metadata(video_id, video_metadata)
+                self.last_video_metadata = video_metadata
+                self.error_handler.handle_success(f"视频信息已保存: {metadata_file}")
+            else:
+                self.error_handler.handle_warning("未能获取视频标题和简介，将仅使用字幕分析")
 
             subtitles, language, cached_file = self.file_manager.load_cached_subtitles(video_id)
+            # 用于翻译时对照的原始语言字幕
+            original_lang_subtitles = None
             if subtitles:
                 self.error_handler.handle_info(f"使用本地缓存字幕: {cached_file}")
             else:
                 video_id, subtitles, language = self.extractor.extract_subtitles(url)
+                # 同时下载原始语言字幕（当选中的不是视频原始语言时）
+                if subtitles and language:
+                    original_lang = self.extractor.get_original_language(video_id, language)
+                    if original_lang and not self.file_manager.load_cached_subtitles(video_id, preferred_languages=[original_lang])[0]:
+                        original_subtitles = self.extractor.download_transcript(video_id, original_lang)
+                        if original_subtitles:
+                            original_subtitles = self.extractor._clean_subtitles(original_subtitles)
+                            original_file = self.file_manager.save_subtitles(video_id, original_subtitles, original_lang)
+                            self.error_handler.handle_success(f"原始语言字幕已保存: {original_file}")
+
+            # 尝试加载原始语言字幕，用于翻译时对照纠正转写错误
+            if subtitles and language and not self._is_chinese_language(language):
+                available = self.extractor.get_available_transcripts(video_id)
+                for lang_code in available:
+                    if lang_code != language and not lang_code.startswith('zh'):
+                        loaded, _, _ = self.file_manager.load_cached_subtitles(video_id, preferred_languages=[lang_code])
+                        if loaded:
+                            original_lang_subtitles = loaded
+                            break
 
             if not subtitles:
                 self.error_handler.handle_error(
@@ -87,11 +134,11 @@ class YouTubeSummarizer:
             # 非中文字幕先用模型翻译为中文，再进入分析流程。
             if translate_to_chinese and language and not self._is_chinese_language(language):
                 self.error_handler.handle_info(f"检测到{language}字幕，正在使用本地模型翻译为中文...")
-                translated_subtitles = self.analyzer.translate_content_to_chinese(subtitles)
+                translated_subtitles = self.analyzer.translate_content_to_chinese(subtitles, original_lang_subtitles or "", video_metadata)
                 if translated_subtitles:
                     subtitles = translated_subtitles
                     language = 'zh-CN'
-                    translated_file = self.file_manager.save_subtitles(video_id, subtitles, language)
+                    translated_file = self.file_manager.save_subtitles(video_id, subtitles, language, metadata=video_metadata)
                     self.error_handler.handle_success(f"中文字幕文件已保存: {translated_file}")
                     self.error_handler.handle_info("字幕翻译完成")
                 else:
@@ -100,7 +147,7 @@ class YouTubeSummarizer:
 
             # 分析内容
             self.error_handler.handle_info("正在分析视频内容...")
-            analysis_result = self.analyzer.analyze_content(subtitles, video_id)
+            analysis_result = self.analyzer.analyze_content(subtitles, video_id, video_metadata=video_metadata)
             if not analysis_result:
                 context = self.analyzer.last_error or ""
                 self.error_handler.handle_error(
@@ -108,10 +155,13 @@ class YouTubeSummarizer:
                     context
                 )
                 return False
+            self.last_analysis_result = analysis_result
 
             # 生成Markdown文档
-            markdown_content = self.analyzer.generate_markdown_content(analysis_result)
+            markdown_content = self.analyzer.generate_markdown_content(analysis_result, video_metadata=video_metadata)
+            self.last_markdown_content = markdown_content
             markdown_file = self.file_manager.save_markdown(video_id, markdown_content)
+            self.last_markdown_file = markdown_file
             self.error_handler.handle_success(f"分析报告已保存: {markdown_file}")
 
             # 显示结果摘要

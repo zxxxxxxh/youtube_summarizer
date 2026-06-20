@@ -3,6 +3,7 @@
 """
 import os
 import logging
+import json
 from typing import Optional
 from datetime import datetime
 from pathlib import Path
@@ -25,14 +26,15 @@ class FileManager:
             self.archive_dir.mkdir(parents=True)
             logger.info(f"创建目录: {self.archive_dir}")
 
-    def save_subtitles(self, video_id: str, subtitles: str, language: str) -> str:
+    def save_subtitles(self, video_id: str, subtitles: str, language: str, metadata: Optional[dict] = None) -> str:
         """保存字幕文件"""
         try:
             filename = f"{video_id}_{language}.txt"
             filepath = self.archive_dir / filename
+            content = self._build_subtitle_content(subtitles, metadata)
 
             with filepath.open('w', encoding='utf-8') as f:
-                f.write(subtitles)
+                f.write(content)
 
             logger.info(f"字幕已保存到: {filepath}")
             return str(filepath)
@@ -40,6 +42,61 @@ class FileManager:
         except Exception as e:
             logger.error(f"保存字幕文件失败: {e}")
             raise
+
+    def _build_subtitle_content(self, subtitles: str, metadata: Optional[dict] = None) -> str:
+        """将视频标题信息写在字幕文件开头。"""
+        subtitles = subtitles or ''
+        if subtitles.lstrip().startswith('视频信息'):
+            return subtitles
+        if not metadata:
+            return subtitles
+
+        lines = []
+        original_title = str(metadata.get('original_title') or '').strip()
+        translated_title = str(metadata.get('translated_title') or '').strip()
+        author_name = str(metadata.get('author_name') or '').strip()
+
+        if original_title or translated_title or author_name:
+            lines.append('视频信息')
+            if original_title:
+                lines.append(f"原始标题: {original_title}")
+            if translated_title:
+                lines.append(f"中文标题: {translated_title}")
+            if author_name:
+                lines.append(f"频道/作者: {author_name}")
+            lines.extend(['', '字幕内容'])
+
+        return "\n".join(lines + [subtitles]) if lines else subtitles
+
+    def save_video_metadata(self, video_id: str, metadata: dict) -> str:
+        """保存视频元数据文件。"""
+        try:
+            filename = f"{video_id}_metadata.json"
+            filepath = self.archive_dir / filename
+
+            with filepath.open('w', encoding='utf-8') as f:
+                json.dump(metadata, f, ensure_ascii=False, indent=2)
+
+            logger.info(f"视频元数据已保存到: {filepath}")
+            return str(filepath)
+
+        except Exception as e:
+            logger.error(f"保存视频元数据失败: {e}")
+            raise
+
+    def load_video_metadata(self, video_id: str) -> Optional[dict]:
+        """读取已缓存的视频元数据。"""
+        filepath = self.archive_dir / f"{video_id}_metadata.json"
+        if not filepath.exists():
+            return None
+
+        try:
+            with filepath.open('r', encoding='utf-8') as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else None
+        except Exception as e:
+            logger.error(f"读取视频元数据失败: {e}")
+            return None
 
     def load_cached_subtitles(self, video_id: str, preferred_languages: Optional[list[str]] = None) -> tuple[Optional[str], Optional[str], Optional[str]]:
         """读取已缓存的字幕，返回: (subtitles, language, filepath)。"""

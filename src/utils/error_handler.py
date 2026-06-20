@@ -136,7 +136,7 @@ class ErrorHandler:
     def check_dependencies(self) -> bool:
         """检查依赖包"""
         required_packages = [
-            'youtube_transcript_api', 'openai', 'googletrans', 'dotenv'
+            'youtube_transcript_api', 'openai', 'dotenv'
         ]
 
         missing_packages = []

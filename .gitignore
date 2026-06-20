@@ -6,6 +6,7 @@ __pycache__/
 *.start
 
 archive/
+harness_runs/
 api_method/token.pickle
 api_method/credentials.json
 api_method/debug_youtube_page.html

@@ -5,14 +5,14 @@ import os
 import random
 import re
 import time
-from typing import Optional, Tuple, List
+import json
+from typing import Optional, Tuple, List, Dict, Any
 from urllib.parse import parse_qs, urlparse
 import requests
 from dotenv import load_dotenv
 from youtube_transcript_api import YouTubeTranscriptApi, TranscriptsDisabled, NoTranscriptFound
 from youtube_transcript_api.proxies import GenericProxyConfig
 from youtube_transcript_api._errors import IpBlocked, RequestBlocked, YouTubeRequestFailed
-from googletrans import Translator
 import logging
 
 logger = logging.getLogger(__name__)
@@ -22,7 +22,6 @@ class YouTubeSubtitleExtractorAlt:
 
     def __init__(self, max_retries: Optional[int] = None, retry_base_delay: Optional[float] = None):
         load_dotenv()
-        self.translator = Translator()
         self.max_retries = max_retries if max_retries is not None else int(os.getenv('YOUTUBE_MAX_RETRIES', '3'))
         self.retry_base_delay = retry_base_delay if retry_base_delay is not None else float(os.getenv('YOUTUBE_RETRY_BASE_DELAY', '1.5'))
         self.ytt_api = self._create_transcript_api()
@@ -67,33 +66,93 @@ class YouTubeSubtitleExtractorAlt:
     def _is_video_id(self, value: Optional[str]) -> bool:
         return bool(value and re.fullmatch(r'[0-9A-Za-z_-]{11}', value))
 
-    def get_available_transcripts(self, video_id: str) -> List[Tuple[str, str]]:
-        """获取可用的字幕列表"""
+    def get_available_transcripts(self, video_id: str) -> List[str]:
+        """获取可用的字幕语言代码列表"""
         try:
             transcript_list = self._with_retry(lambda: self.ytt_api.list(video_id), f"获取字幕列表 {video_id}")
-            transcripts = []
-
-            for transcript in transcript_list:
-                lang_code = transcript.language_code
-                lang_name = self._get_language_name(lang_code)
-                transcripts.append((lang_code, lang_name))
-
-            return transcripts
+            return [transcript.language_code for transcript in transcript_list]
         except Exception as e:
             logger.error(f"获取字幕列表失败: {e}")
             return []
 
-    def _get_language_name(self, lang_code: str) -> str:
-        """获取语言名称"""
-        language_names = {
-            'zh': '中文',
-            'zh-CN': '中文（简体）',
-            'zh-TW': '中文（繁体）',
-            'en': '英文',
-            'ja': '日文',
-            'ko': '韩文'
+    def fetch_video_metadata(self, url: str) -> Dict[str, Any]:
+        """获取视频标题、作者、简介等元数据。"""
+        video_id = self.extract_video_id(url)
+        if not video_id:
+            return {}
+
+        metadata = {
+            'video_id': video_id,
+            'url': url,
+            'original_title': '',
+            'translated_title': '',
+            'description': '',
+            'translated_description': '',
+            'author_name': '',
+            'thumbnail_url': '',
         }
-        return language_names.get(lang_code, lang_code)
+
+        self._merge_oembed_metadata(metadata, url)
+        self._merge_watch_page_metadata(metadata, url)
+        return {key: value for key, value in metadata.items() if value}
+
+    def _merge_oembed_metadata(self, metadata: Dict[str, Any], url: str) -> None:
+        try:
+            response = requests.get(
+                'https://www.youtube.com/oembed',
+                params={'url': url, 'format': 'json'},
+                timeout=10,
+            )
+            response.raise_for_status()
+            data = response.json()
+            metadata['original_title'] = metadata.get('original_title') or data.get('title', '')
+            metadata['author_name'] = metadata.get('author_name') or data.get('author_name', '')
+            metadata['thumbnail_url'] = metadata.get('thumbnail_url') or data.get('thumbnail_url', '')
+        except Exception as e:
+            logger.warning(f"获取YouTube oEmbed元数据失败: {e}")
+
+    def _merge_watch_page_metadata(self, metadata: Dict[str, Any], url: str) -> None:
+        try:
+            response = self._with_retry(
+                lambda: requests.get(
+                    url,
+                    timeout=15,
+                    headers={'User-Agent': 'Mozilla/5.0'}
+                ),
+                f"获取视频页面元数据 {metadata.get('video_id', '')}"
+            )
+            response.raise_for_status()
+            html = response.text
+
+            metadata['original_title'] = metadata.get('original_title') or self._extract_meta_content(html, 'title')
+            metadata['description'] = metadata.get('description') or self._extract_short_description(html)
+            metadata['description'] = metadata.get('description') or self._extract_meta_content(html, 'description')
+        except Exception as e:
+            logger.warning(f"获取YouTube页面元数据失败: {e}")
+
+    def _extract_meta_content(self, html: str, name: str) -> str:
+        patterns = [
+            rf'<meta\s+name="{re.escape(name)}"\s+content="([^"]*)"',
+            rf'<meta\s+property="og:{re.escape(name)}"\s+content="([^"]*)"',
+        ]
+        for pattern in patterns:
+            match = re.search(pattern, html, re.IGNORECASE)
+            if match:
+                return self._clean_metadata_text(match.group(1))
+        return ''
+
+    def _extract_short_description(self, html: str) -> str:
+        match = re.search(r'"shortDescription"\s*:\s*"((?:\\.|[^"\\])*)"', html)
+        if not match:
+            return ''
+        try:
+            return self._clean_metadata_text(json.loads(f'"{match.group(1)}"'))
+        except json.JSONDecodeError:
+            return self._clean_metadata_text(match.group(1).replace('\\n', '\n').replace('\\"', '"'))
+
+    def _clean_metadata_text(self, text: str) -> str:
+        text = re.sub(r'\s+', ' ', text or '').strip()
+        return text
 
     def download_transcript(self, video_id: str, lang_code: str) -> Optional[str]:
         """下载指定语言的字幕"""
@@ -176,7 +235,7 @@ class YouTubeSubtitleExtractorAlt:
 
     def _select_language(self, video_id: str) -> Optional[str]:
         preferred_langs = ['zh', 'zh-CN', 'zh-Hans', 'zh-Hant', 'zh-TW', 'en']
-        available = [lang for lang, _ in self.get_available_transcripts(video_id)]
+        available = self.get_available_transcripts(video_id)
 
         for lang in preferred_langs:
             if lang in available:
@@ -188,41 +247,34 @@ class YouTubeSubtitleExtractorAlt:
 
         return available[0] if available else None
 
-    def _clean_subtitles(self, subtitles: str) -> str:
-        """清理字幕格式"""
-        # 移除多余的空格和换行
-        subtitles = re.sub(r'\s+', ' ', subtitles).strip()
-        return subtitles
+    def get_original_language(self, video_id: str, selected_lang: str) -> Optional[str]:
+        """获取视频原始语言代码（排除已选语言的第一个非自动生成字幕）。
 
-    def translate_text(self, text: str, target_lang: str = 'zh-cn') -> Optional[str]:
-        """翻译文本"""
+        用于在选中翻译字幕时，同时下载原始语言字幕。
+        """
         try:
-            chunks = self._split_for_translation(text)
-            translated_chunks = []
-            for chunk in chunks:
-                result = self.translator.translate(chunk, dest=target_lang)
-                translated_chunks.append(result.text)
-            return ' '.join(translated_chunks)
+            transcript_list = self._with_retry(lambda: self.ytt_api.list(video_id), f"获取字幕列表 {video_id}")
+            # 优先选非自动生成的、非已选语言的字幕
+            for transcript in transcript_list:
+                if transcript.language_code != selected_lang and not getattr(transcript, 'is_generated', False):
+                    return transcript.language_code
+            # 兜底：任意非已选语言
+            for transcript in transcript_list:
+                if transcript.language_code != selected_lang:
+                    return transcript.language_code
+            return None
         except Exception as e:
-            logger.error(f"翻译失败: {e}")
+            logger.warning(f"获取原始语言失败: {e}")
             return None
 
-    def _split_for_translation(self, text: str, max_chars: int = 4500) -> List[str]:
-        if len(text) <= max_chars:
-            return [text]
-
-        chunks = []
-        start = 0
-        while start < len(text):
-            end = min(start + max_chars, len(text))
-            if end < len(text):
-                split_at = max(text.rfind('.', start, end), text.rfind(' ', start, end))
-                if split_at > start + max_chars * 0.6:
-                    end = split_at + 1
-            chunks.append(text[start:end].strip())
-            start = end
-
-        return [chunk for chunk in chunks if chunk]
+    def _clean_subtitles(self, subtitles: str) -> str:
+        """清理字幕格式：过滤音效描述，合并多余空白。"""
+        # 过滤音效描述，如 [音乐]、(笑声)、[applause]、♪ 等
+        subtitles = re.sub(r'[\[(【].*?[\])】]', '', subtitles)
+        subtitles = re.sub(r'♪+', '', subtitles)
+        # 合并多余空白
+        subtitles = re.sub(r'\s+', ' ', subtitles).strip()
+        return subtitles
 
     def test_extraction(self, url: str) -> bool:
         """测试字幕提取功能"""
