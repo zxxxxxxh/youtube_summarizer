@@ -9,6 +9,7 @@
 - 📊 默认使用LM Studio本地OpenAI兼容服务进行内容分析
 - 📝 生成结构化的Markdown分析报告
 - 🧾 保存视频原始标题、中文标题、频道和简介信息
+- 🔧 可插拔的字幕纠错策略（算法/模型/交叉参考）
 - 🗂️ 自动保存字幕文件和分析报告
 - ⚠️ 完善的错误处理和用户友好提示
 
@@ -45,6 +46,9 @@ TEMPERATURE=0.2
 ANALYSIS_MAX_RETRIES=3
 CHUNK_CHARS=10000
 TRANSLATION_CHUNK_CHARS=4000
+# 字幕纠错策略（逗号分隔，按顺序执行）
+# 可选值: cross_reference, algorithmic, model, none
+# SUBTITLE_CORRECTION_STRATEGIES=cross_reference,algorithmic
 YOUTUBE_MAX_RETRIES=3
 YOUTUBE_RETRY_BASE_DELAY=1.5
 # 可选：YouTube字幕请求代理
@@ -67,8 +71,35 @@ python main.py "https://www.youtube.com/watch?v=VIDEO_ID"
 ### 可选参数
 - `--translate, -t`: 兼容旧参数；非中文字幕默认会自动翻译为中文
 - `--no-translate`: 不自动翻译非中文字幕，直接使用原文分析
+- `--correction, -c`: 字幕纠错策略（逗号分隔），如 `model`、`cross_reference,algorithmic`、`none`；前缀 `+` 追加策略
 - `--verbose, -v`: 显示详细输出
 - `--version`: 显示版本信息
+
+### 字幕纠错策略
+
+程序支持三种可插拔的字幕纠错策略，可通过 `.env` 或命令行参数自由组合：
+
+| 策略 | 说明 | 模型调用 |
+|------|------|----------|
+| `cross_reference` | 下载原始语言字幕供后续策略参考 | 无 |
+| `algorithmic` | 从视频标题/简介提取专有名词，模糊匹配纠正转写错误 | 无 |
+| `model` | 使用 LLM 深度纠正字幕中的转写错误 | 有 |
+
+默认策略：`cross_reference,algorithmic`（与之前版本行为一致）
+
+```bash
+# 仅用模型纠错
+python main.py "https://..." --correction model
+
+# 交叉参考 + 模型
+python main.py "https://..." --correction cross_reference,model
+
+# 关闭所有纠错
+python main.py "https://..." --correction none
+
+# 在默认策略基础上追加模型纠错
+python main.py "https://..." --correction +model
+```
 
 ## 输出文件
 
@@ -110,6 +141,12 @@ youtube_summarizer/
 │   ├── analyzers/            # 内容分析器
 │   │   ├── __init__.py
 │   │   └── openai_analyzer.py
+│   ├── correctors/           # 字幕纠错策略
+│   │   ├── base.py           # BaseCorrector + CorrectionContext
+│   │   ├── algorithmic.py    # 算法预纠正
+│   │   ├── model_corrector.py # 模型纠错
+│   │   ├── cross_reference.py # 多语言交叉参考
+│   │   └── pipeline.py       # CorrectorPipeline 编排
 │   ├── utils/                 # 工具模块
 │   │   ├── __init__.py
 │   │   ├── error_handler.py
