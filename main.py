@@ -2,6 +2,7 @@
 YouTube视频摘要生成器主程序
 """
 import argparse
+import os
 import sys
 import logging
 
@@ -9,17 +10,20 @@ from src.extractors.youtube_extractor import YouTubeSubtitleExtractorAlt
 from src.utils.file_manager import FileManager
 from src.analyzers.openai_analyzer import OpenAIAnalyzer
 from src.utils.error_handler import ErrorHandler, YouTubeSummarizerError, ErrorType
+from src.correctors import CorrectionContext, CorrectorPipeline
 
 logger = logging.getLogger(__name__)
 
 class YouTubeSummarizer:
     """YouTube视频摘要生成器"""
 
-    def __init__(self, verbose: bool = False):
+    def __init__(self, verbose: bool = False, correction_override: str = None):
         self.error_handler = ErrorHandler(verbose)
         self.extractor = YouTubeSubtitleExtractorAlt()
         self.file_manager = FileManager()
         self.analyzer = None
+        self.correction_pipeline = None
+        self._cli_correction = correction_override
         self.last_video_id = None
         self.last_analysis_result = None
         self.last_markdown_content = None
@@ -43,6 +47,16 @@ class YouTubeSummarizer:
 
             # 初始化分析器
             self.analyzer = OpenAIAnalyzer()
+
+            # 初始化纠错 pipeline
+            strategy_names = self._resolve_correction_strategies()
+            self.correction_pipeline = CorrectorPipeline.from_config(
+                strategy_names,
+                analyzer=self.analyzer,
+                extractor=self.extractor,
+                file_manager=self.file_manager
+            )
+            self.error_handler.handle_info(f"纠错策略: {', '.join(c.name for c in self.correction_pipeline.correctors) or '无'}")
             return True
 
         except Exception as e:
@@ -92,31 +106,10 @@ class YouTubeSummarizer:
                 self.error_handler.handle_warning("未能获取视频标题和简介，将仅使用字幕分析")
 
             subtitles, language, cached_file = self.file_manager.load_cached_subtitles(video_id)
-            # 用于翻译时对照的原始语言字幕
-            original_lang_subtitles = None
             if subtitles:
                 self.error_handler.handle_info(f"使用本地缓存字幕: {cached_file}")
             else:
                 video_id, subtitles, language = self.extractor.extract_subtitles(url)
-                # 同时下载原始语言字幕（当选中的不是视频原始语言时）
-                if subtitles and language:
-                    original_lang = self.extractor.get_original_language(video_id, language)
-                    if original_lang and not self.file_manager.load_cached_subtitles(video_id, preferred_languages=[original_lang])[0]:
-                        original_subtitles = self.extractor.download_transcript(video_id, original_lang)
-                        if original_subtitles:
-                            original_subtitles = self.extractor._clean_subtitles(original_subtitles)
-                            original_file = self.file_manager.save_subtitles(video_id, original_subtitles, original_lang)
-                            self.error_handler.handle_success(f"原始语言字幕已保存: {original_file}")
-
-            # 尝试加载原始语言字幕，用于翻译时对照纠正转写错误
-            if subtitles and language and not self._is_chinese_language(language):
-                available = self.extractor.get_available_transcripts(video_id)
-                for lang_code in available:
-                    if lang_code != language and not lang_code.startswith('zh'):
-                        loaded, _, _ = self.file_manager.load_cached_subtitles(video_id, preferred_languages=[lang_code])
-                        if loaded:
-                            original_lang_subtitles = loaded
-                            break
 
             if not subtitles:
                 self.error_handler.handle_error(
@@ -131,10 +124,22 @@ class YouTubeSummarizer:
             subtitle_file = self.file_manager.save_subtitles(video_id, subtitles, language)
             self.error_handler.handle_success(f"字幕文件已保存: {subtitle_file}")
 
+            # 运行纠错 pipeline
+            correction_context = CorrectionContext(
+                video_id=video_id,
+                video_metadata=video_metadata,
+                subtitle_language=language
+            )
+            subtitles = self.correction_pipeline.run(subtitles, correction_context)
+
             # 非中文字幕先用模型翻译为中文，再进入分析流程。
             if translate_to_chinese and language and not self._is_chinese_language(language):
                 self.error_handler.handle_info(f"检测到{language}字幕，正在使用本地模型翻译为中文...")
-                translated_subtitles = self.analyzer.translate_content_to_chinese(subtitles, original_lang_subtitles or "", video_metadata)
+                translated_subtitles = self.analyzer.translate_content_to_chinese(
+                    subtitles,
+                    correction_context.original_lang_subtitles or "",
+                    video_metadata
+                )
                 if translated_subtitles:
                     subtitles = translated_subtitles
                     language = 'zh-CN'
@@ -177,6 +182,21 @@ class YouTubeSummarizer:
         """判断字幕语言是否已经是中文。"""
         return language.lower().startswith('zh')
 
+    def _resolve_correction_strategies(self) -> list:
+        """合并 .env 默认策略和命令行覆盖"""
+        env_strategies = os.getenv('SUBTITLE_CORRECTION_STRATEGIES', 'cross_reference,algorithmic')
+        strategies = [s.strip() for s in env_strategies.split(',') if s.strip()]
+
+        if self._cli_correction:
+            if self._cli_correction.startswith('+'):
+                strategies.append(self._cli_correction[1:].strip())
+            else:
+                strategies = [s.strip() for s in self._cli_correction.split(',') if s.strip()]
+
+        if 'none' in strategies:
+            return []
+        return strategies
+
     def _show_summary(self, analysis_result: dict, markdown_file: str):
         """显示分析结果摘要"""
         print("\n" + "="*50)
@@ -217,11 +237,13 @@ def main():
     parser.add_argument('--verbose', '-v', action='store_true',
                        help='显示详细输出')
     parser.add_argument('--version', action='version', version='YouTube Summarizer 1.0.0')
+    parser.add_argument('--correction', '-c',
+                       help='字幕纠错策略（逗号分隔）: cross_reference,algorithmic,model,none；前缀+追加，如+model')
 
     args = parser.parse_args()
 
     # 创建摘要生成器
-    summarizer = YouTubeSummarizer(verbose=args.verbose)
+    summarizer = YouTubeSummarizer(verbose=args.verbose, correction_override=args.correction)
 
     # 初始化
     if not summarizer.initialize():
