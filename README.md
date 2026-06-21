@@ -48,6 +48,7 @@ CHUNK_CHARS=10000
 TRANSLATION_CHUNK_CHARS=4000
 # 字幕纠错策略（逗号分隔，按顺序执行）
 # 可选值: cross_reference, algorithmic, model, none
+# 默认不纠错，启用示例:
 # SUBTITLE_CORRECTION_STRATEGIES=cross_reference,algorithmic
 YOUTUBE_MAX_RETRIES=3
 YOUTUBE_RETRY_BASE_DELAY=1.5
@@ -85,9 +86,14 @@ python main.py "https://www.youtube.com/watch?v=VIDEO_ID"
 | `algorithmic` | 从视频标题/简介提取专有名词，模糊匹配纠正转写错误 | 无 |
 | `model` | 使用 LLM 深度纠正字幕中的转写错误 | 有 |
 
-默认策略：`cross_reference,algorithmic`（与之前版本行为一致）
+默认不纠错，需通过 `.env` 或命令行参数启用：
 
 ```bash
+# 启用算法纠错（推荐入门配置）
+python main.py "https://..." --correction algorithmic
+
+# 启用完整纠错流程
+python main.py "https://..." --correction cross_reference,algorithmic
 # 仅用模型纠错
 python main.py "https://..." --correction model
 

@@ -184,7 +184,7 @@ class YouTubeSummarizer:
 
     def _resolve_correction_strategies(self) -> list:
         """合并 .env 默认策略和命令行覆盖"""
-        env_strategies = os.getenv('SUBTITLE_CORRECTION_STRATEGIES', 'cross_reference,algorithmic')
+        env_strategies = os.getenv('SUBTITLE_CORRECTION_STRATEGIES', '')
         strategies = [s.strip() for s in env_strategies.split(',') if s.strip()]
 
         if self._cli_correction:
@@ -238,7 +238,7 @@ def main():
                        help='显示详细输出')
     parser.add_argument('--version', action='version', version='YouTube Summarizer 1.0.0')
     parser.add_argument('--correction', '-c',
-                       help='字幕纠错策略（逗号分隔）: cross_reference,algorithmic,model,none；前缀+追加，如+model')
+                       help='字幕纠错策略（逗号分隔）: cross_reference,algorithmic,model,none；默认不纠错；前缀+追加')
 
     args = parser.parse_args()
 
