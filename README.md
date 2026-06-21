@@ -148,6 +148,7 @@ youtube_summarizer/
 │   │   ├── __init__.py
 │   │   └── openai_analyzer.py
 │   ├── correctors/           # 字幕纠错策略
+│   │   ├── __init__.py
 │   │   ├── base.py           # BaseCorrector + CorrectionContext
 │   │   ├── algorithmic.py    # 算法预纠正
 │   │   ├── model_corrector.py # 模型纠错
